@@ -80,7 +80,7 @@
 	"requestcustomdomain-request-edited-reason": "סיבה:\nערך קודם: $1\nערך חדש: $2",
 	"requestcustomdomain-request-edited-source": "מקור:\nערך קודם: $1\nערך חדש: $2",
 	"requestcustomdomain-request-edited-target": "יעד:\nערך קודם: $1\nערך חדש: $2",
-	"requestcustomdomain-request-locked": "הבקשה הזאת ננעלה. אי אפשר לערוך אותה או להוסיף לה הערות.",
+	"requestcustomdomain-request-locked": "הבקשה הזאת ננעלה. אי־אפשר לערוך אותה או להוסיף לה הערות.",
 	"requestcustomdomain-request-reopened": "הבקשה נפתחה מחדש על־ידי $1.\n\n[שינויים שנעשו]$2",
 	"requestcustomdomain-section-comments": "הערות על בקשה",
 	"requestcustomdomain-section-details": "פרטי הבקשה",
