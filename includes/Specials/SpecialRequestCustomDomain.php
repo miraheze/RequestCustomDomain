@@ -121,7 +121,7 @@ class SpecialRequestCustomDomain extends FormSpecialPage {
 		}
 
 		$dbw = $this->connectionProvider->getPrimaryDatabase( 'virtual-requestcustomdomain' );
-		$targetDatabaseName = $data['target'] . $this->getConfig()->get( 'RequestCustomDomainDatabaseSuffix' );
+		$targetDatabaseName = $this->getTargetDatabase( $data['target'] );
 
 		$duplicate = $dbw->newSelectQueryBuilder()
 			->select( ISQLPlatform::ALL_ROWS )
@@ -300,12 +300,21 @@ class SpecialRequestCustomDomain extends FormSpecialPage {
 	 * @return string|bool|Message
 	 */
 	public function isValidDatabase( ?string $target ) {
-		$targetDatabase = $target . $this->getConfig()->get( 'RequestCustomDomainDatabaseSuffix' );
+		$targetDatabase = $this->getTargetDatabase( $target ?? '' );
 		if ( !in_array( $targetDatabase, $this->getConfig()->get( MainConfigNames::LocalDatabases ), true ) ) {
 			return $this->msg( 'requestcustomdomain-invalid-target' );
 		}
 
 		return true;
+	}
+
+	private function getTargetDatabase( string $target ): string {
+		// Subdomains use dashes where database names use underscores.
+		if ( $this->getConfig()->get( 'RequestCustomDomainSubdomain' ) ) {
+			$target = str_replace( '-', '_', $target );
+		}
+
+		return $target . $this->getConfig()->get( 'RequestCustomDomainDatabaseSuffix' );
 	}
 
 	/** @throws UserBlockedError */
