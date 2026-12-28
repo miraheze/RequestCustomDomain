@@ -39,7 +39,7 @@ class Main implements
 			return;
 		}
 
-		$actions[ 'request-custom-domain' ] = 300;
+		$actions[ 'request-custom-domain' ] = 250;
 	}
 
 	/**
