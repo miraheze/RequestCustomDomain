@@ -17,7 +17,9 @@ use MediaWiki\Status\Status;
 use MediaWiki\User\User;
 use MediaWiki\User\UserFactory;
 use MediaWiki\WikiMap\WikiMap;
+use Miraheze\RequestCustomDomain\DomainValidator;
 use Miraheze\RequestCustomDomain\RequestManager;
+use Miraheze\RequestCustomDomain\RequestType;
 use Wikimedia\Mime\MimeAnalyzer;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\Platform\ISQLPlatform;
@@ -65,15 +67,30 @@ class SpecialRequestCustomDomain extends FormSpecialPage {
 	 * @return array
 	 */
 	protected function getFormFields() {
+		$validator = new DomainValidator( $this->getConfig(), $this->getContext() );
 		$formDescriptor = [
 			'customdomain' => [
 				'type' => 'url',
 				'label-message' => 'requestcustomdomain-label-customdomain',
 				'help-message' => 'requestcustomdomain-help-customdomain',
 				'required' => true,
-				'validation-callback' => [ $this, 'isValidCustomDomain' ],
+				'validation-callback' => $validator->validate( ... ),
 			],
 		];
+
+		if ( $this->requestManager->canRedirect() ) {
+			$formDescriptor['type'] = [
+				'type' => 'radio',
+				'label-message' => 'requestcustomdomain-label-type',
+				'help-message' => 'requestcustomdomain-help-type',
+				'options-messages' => [
+					'requestcustomdomain-option-domain' => RequestType::Domain->value,
+					'requestcustomdomain-option-redirect' => RequestType::Redirect->value,
+				],
+				'default' => RequestType::Domain->value,
+				'required' => true,
+			];
+		}
 
 		if ( $this->getConfig()->get( 'RequestCustomDomainSubdomain' ) ) {
 			$formDescriptor['target'] = [
@@ -122,26 +139,36 @@ class SpecialRequestCustomDomain extends FormSpecialPage {
 
 		$dbw = $this->connectionProvider->getPrimaryDatabase( 'virtual-requestcustomdomain' );
 		$targetDatabaseName = $this->getTargetDatabase( $data['target'] );
+		$type = ( $data['type'] ?? null ) === RequestType::Redirect->value ?
+			RequestType::Redirect : RequestType::Domain;
 
-		$duplicate = $dbw->newSelectQueryBuilder()
+		// @phan-suppress-next-line SecurityCheck-LikelyFalsePositive The type is an enum
+		$builder = $dbw->newSelectQueryBuilder()
 			->select( ISQLPlatform::ALL_ROWS )
 			->from( 'customdomain_requests' )
 			->where( [
 				'request_target' => $targetDatabaseName,
+				'request_type' => $type->value,
 				'request_status' => 'pending',
 			] )
-			->caller( __METHOD__ )
-			->fetchRow();
+			->caller( __METHOD__ );
 
-		if ( (bool)$duplicate ) {
+		if ( $type === RequestType::Redirect ) {
+			// A wiki only has one main address but any number of domains can redirect to it.
+			$builder->andWhere( [ 'request_customdomain' => $data['customdomain'] ] );
+		}
+
+		if ( $builder->fetchRow() ) {
 			return Status::newFatal( 'requestcustomdomain-duplicate-request' );
 		}
 
+		// @phan-suppress-next-line SecurityCheck-LikelyFalsePositive The type is an enum
 		$dbw->newInsertQueryBuilder()
 			->insertInto( 'customdomain_requests' )
 			->ignore()
 			->row( [
 				'request_customdomain' => $data['customdomain'],
+				'request_type' => $type->value,
 				'request_target' => $targetDatabaseName,
 				'request_reason' => $data['reason'] ?? '',
 				'request_status' => 'pending',
@@ -193,7 +220,7 @@ class SpecialRequestCustomDomain extends FormSpecialPage {
 			$this->getConfig()->get( 'RequestCustomDomainCloudflareConfig' )['zoneid']
 		) {
 			$this->requestManager->loadFromID( (int)$requestID );
-			$this->requestManager->queryCloudflare();
+			$this->requestManager->queryCloudflare( fromForm: true );
 		}
 
 		return Status::newGood();
@@ -242,57 +269,6 @@ class SpecialRequestCustomDomain extends FormSpecialPage {
 				'agent' => $receiver,
 			] );
 		}
-	}
-
-	/**
-	 * @param ?string $customDomain
-	 * @return string|bool|Message
-	 */
-	public function isValidCustomDomain( ?string $customDomain ) {
-		if ( !$customDomain ) {
-			return $this->msg( 'requestcustomdomain-customdomain-not-a-url' );
-		}
-
-		$parsedURL = parse_url( $customDomain );
-		if ( !$parsedURL ) {
-			return $this->msg( 'requestcustomdomain-customdomain-not-a-url' );
-		}
-
-		$unneededComponents = [
-			'port',
-			'user',
-			'pass',
-			'path',
-			'query',
-			'fragment',
-		];
-
-		if ( !array_key_exists( 'scheme', $parsedURL ) ) {
-			return $this->msg( 'requestcustomdomain-customdomain-protocol-not-https' );
-		} else {
-			if ( $parsedURL['scheme'] !== 'https' ) {
-				return $this->msg( 'requestcustomdomain-customdomain-protocol-not-https' );
-			}
-		}
-		if ( !array_key_exists( 'host', $parsedURL ) ) {
-			return $this->msg( 'requestcustomdomain-customdomain-no-hostname' );
-		}
-
-		foreach ( $unneededComponents as $component ) {
-			if ( array_key_exists( $component, $parsedURL ) ) {
-				return $this->msg( 'requestcustomdomain-customdomain-unneeded-component' );
-			}
-		}
-
-		$disallowedDomains = $this->getConfig()->get( 'RequestCustomDomainDisallowedDomains' );
-		if ( $disallowedDomains ) {
-			foreach ( $disallowedDomains as $disallowed ) {
-				if ( str_ends_with( $customDomain, $disallowed ) ) {
-					return $this->msg( 'requestcustomdomain-customdomain-disallowed' );
-				}
-			}
-		}
-		return true;
 	}
 
 	/**
