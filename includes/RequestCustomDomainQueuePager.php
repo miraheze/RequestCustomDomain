@@ -18,7 +18,7 @@ class RequestCustomDomainQueuePager extends TablePager {
 		private readonly UserFactory $userFactory,
 		private readonly string $requester,
 		private readonly string $status,
-		private readonly string $target
+		private readonly string $target,
 	) {
 		parent::__construct( $context, $linkRenderer );
 		$this->mDb = $connectionProvider->getReplicaDatabase( 'virtual-requestcustomdomain' );
@@ -31,6 +31,7 @@ class RequestCustomDomainQueuePager extends TablePager {
 			'request_actor' => $this->msg( 'requestcustomdomain-table-requester' )->text(),
 			'request_status' => $this->msg( 'requestcustomdomain-table-status' )->text(),
 			'request_target' => $this->msg( 'requestcustomdomain-table-target' )->text(),
+			'request_type' => $this->msg( 'requestcustomdomain-table-type' )->text(),
 		];
 	}
 
@@ -56,6 +57,10 @@ class RequestCustomDomainQueuePager extends TablePager {
 					$this->msg( "requestcustomdomain-label-$value" )->text()
 				);
 				break;
+			case 'request_type':
+				// Messages used here: requestcustomdomain-type-domain, requestcustomdomain-type-redirect
+				$formatted = $this->msg( "requestcustomdomain-type-$value" )->escaped();
+				break;
 			case 'request_actor':
 				$user = $this->userFactory->newFromActorId( (int)$value );
 				$formatted = htmlspecialchars( $user->getName() );
@@ -79,6 +84,7 @@ class RequestCustomDomainQueuePager extends TablePager {
 				'request_status',
 				'request_timestamp',
 				'request_target',
+				'request_type',
 			],
 			'conds' => [],
 			'joins_conds' => [],
@@ -109,6 +115,6 @@ class RequestCustomDomainQueuePager extends TablePager {
 
 	/** @inheritDoc */
 	protected function isFieldSortable( $field ): bool {
-		return $field !== 'request_actor';
+		return $field !== 'request_actor' && $field !== 'request_type';
 	}
 }
