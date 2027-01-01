@@ -11,6 +11,7 @@ use MediaWiki\Language\MessageLocalizer;
 use MediaWiki\MainConfigNames;
 use MediaWiki\User\User;
 use Miraheze\RequestCustomDomain\RequestManager;
+use Miraheze\RequestCustomDomain\RequestType;
 use Psr\Log\LoggerInterface;
 
 class RequestCustomDomainCFAddJob extends Job {
@@ -25,13 +26,14 @@ class RequestCustomDomainCFAddJob extends Job {
 	private readonly string $zoneId;
 
 	private readonly int $id;
+	private readonly bool $fromForm;
 
 	public function __construct(
 		array $params,
 		private readonly HttpRequestFactory $httpRequestFactory,
 		private readonly Config $config,
 		private readonly LoggerInterface $logger,
-		private readonly RequestManager $requestManager
+		private readonly RequestManager $requestManager,
 	) {
 		parent::__construct( self::JOB_NAME, $params );
 
@@ -43,6 +45,7 @@ class RequestCustomDomainCFAddJob extends Job {
 
 		$this->baseApiUrl = 'https://api.cloudflare.com/client/v4';
 		$this->id = $params['id'];
+		$this->fromForm = $params['fromForm'] ?? true;
 	}
 
 	/** @inheritDoc */
@@ -94,9 +97,24 @@ class RequestCustomDomainCFAddJob extends Job {
 		$customDomain = $this->requestManager->getCustomDomain();
 		$sanitizedDomain = preg_replace( '/^https?:\/\//', '', $customDomain );
 
+		// This can be left over from an earlier try, but it can also belong to someone else.
+		// It being active does not say anything about the requester, so someone has to check.
+		$existing = $this->getExistingHostname( $sanitizedDomain );
+		if ( $existing && $this->fromForm ) {
+			$commentText = $this->messageLocalizer->msg( 'requestcustomdomain-cloudflare-comment-existing' )
+				->inContentLanguage()
+				->text();
+
+			$this->requestManager->addComment( $commentText, $this->systemUser );
+			$this->requestManager->setStatus( 'pending' );
+
+			return true;
+		}
+
 		$apiResponse = $this->queryCloudflare(
 			$sanitizedDomain,
-			$this->config->get( 'RequestCustomDomainCloudflareConfig' )['tlsversion'] ?? '1.3'
+			$this->config->get( 'RequestCustomDomainCloudflareConfig' )['tlsversion'] ?? '1.3',
+			$existing
 		);
 
 		// If the API response is empty or invalid, we cannot proceed
@@ -112,7 +130,10 @@ class RequestCustomDomainCFAddJob extends Job {
 		}
 
 		// If the domain is not setup, halt early and comment on the request
-		if ( $apiResponse['result']['status'] == 'pending' && $apiResponse['result']['verification_errors'] ) {
+		if (
+			( $apiResponse['result']['status'] ?? '' ) === 'pending' &&
+			( $apiResponse['result']['verification_errors'] ?? [] )
+		) {
 			$commentText = $this->messageLocalizer->msg( 'requestcustomdomain-cloudflare-comment-error-verification',
 				$apiResponse['result']['verification_errors']
 			)->inContentLanguage()->escaped();
@@ -123,7 +144,7 @@ class RequestCustomDomainCFAddJob extends Job {
 			return true;
 		}
 
-		if ( $apiResponse['errors'][0]['message'] ) {
+		if ( $apiResponse['errors'][0]['message'] ?? '' ) {
 			// If the API response contains an error, halt early and comment on the request
 			$commentText = $this->messageLocalizer->msg( 'requestcustomdomain-cloudflare-comment-error-other',
 				$apiResponse['errors'][0]['message']
@@ -136,9 +157,7 @@ class RequestCustomDomainCFAddJob extends Job {
 		}
 
 		$status = $apiResponse['result']['status'] ?? 'unknown';
-		$comment = $apiResponse['errors']['message']
-			?? $apiResponse['result']['verification_errors']
-			?? 'No comment provided';
+		$comment = implode( ', ', $apiResponse['result']['verification_errors'] ?? [] ) ?: 'No comment provided';
 
 		$this->logger->debug(
 			'The Cloudflare API has responded. The custom domain for request {id} is {status} with reason: {comment}',
@@ -153,10 +172,6 @@ class RequestCustomDomainCFAddJob extends Job {
 	}
 
 	private function handleOutcome( string $status, string $comment ): bool {
-		$activeCommentText = $this->messageLocalizer->msg( 'requestcustomdomain-cloudflare-comment-active' )
-			->inContentLanguage()
-			->escaped();
-
 		$unknownCommentText = $this->messageLocalizer->msg( 'requestcustomdomain-cloudflare-comment-error' )
 			->inContentLanguage()
 			->escaped();
@@ -164,13 +179,28 @@ class RequestCustomDomainCFAddJob extends Job {
 		switch ( $status ) {
 			case 'active':
 				// The custom domain is now active, we can proceed
-				$this->requestManager->updateServerName();
+				$applyStatus = $this->requestManager->apply( $this->systemUser );
+				if ( !$applyStatus->isOK() ) {
+					foreach ( $applyStatus->getMessages() as $message ) {
+						$this->requestManager->addComment(
+							$this->messageLocalizer->msg( $message )->inContentLanguage()->text(),
+							$this->systemUser
+						);
+					}
 
-				// Log the request to the ManageWiki log
-				$this->requestManager->logToManageWiki( $this->systemUser );
+					$this->requestManager->setStatus( 'pending' );
+					break;
+				}
+
+				$activeMessage = $this->requestManager->getType() === RequestType::Redirect ?
+					'requestcustomdomain-cloudflare-comment-active-redirect' :
+					'requestcustomdomain-cloudflare-comment-active';
 
 				$this->requestManager->setStatus( 'complete' );
-				$this->requestManager->addComment( $activeCommentText, $this->systemUser );
+				$this->requestManager->addComment(
+					$this->messageLocalizer->msg( $activeMessage )->inContentLanguage()->escaped(),
+					$this->systemUser
+				);
 				$this->logger->debug(
 					'Custom domain request {id} has been approved and completed successfully.',
 					[ 'id' => $this->id ]
@@ -199,25 +229,57 @@ class RequestCustomDomainCFAddJob extends Job {
 		return true;
 	}
 
-	private function queryCloudflare( string $customDomain, string $tlsVersion ): array {
+	/** @return array The custom hostname if it is already in Cloudflare. */
+	private function getExistingHostname( string $hostname ): array {
+		try {
+			$response = $this->createRequest(
+				"/zones/{$this->zoneId}/custom_hostnames?hostname=" . rawurlencode( $hostname ),
+				'GET', []
+			);
+		} catch ( Exception $e ) {
+			$this->logger->error( 'Cloudflare request failed: {error}', [
+				'error' => $e->getMessage(),
+			] );
+
+			return [];
+		}
+
+		return array_find(
+			$response['result'] ?? [],
+			static fn ( array $result ): bool => ( $result['hostname'] ?? '' ) === strtolower( $hostname )
+		) ?? [];
+	}
+
+	private function queryCloudflare( string $customDomain, string $tlsVersion, array $existing ): array {
+		if ( ( $existing['status'] ?? '' ) === 'active' ) {
+			return [ 'result' => $existing ];
+		}
+
 		try {
 			// Step 1: Create a custom hostname
 			$this->logger->debug( 'Requesting Cloudflare to create custom hostname for {domain}', [
 				'domain' => $customDomain,
 			] );
 
-			$response = $this->createRequest( "/zones/{$this->zoneId}/custom_hostnames", 'POST', [
-				'hostname' => $customDomain,
-				'ssl' => [
-					'method' => 'http',
-					'type' => 'dv',
-					'settings' => [
-						'http2' => 'on',
-						'tls_1_3' => 'on',
-						'min_tls_version' => $tlsVersion,
-					],
+			$ssl = [
+				'method' => 'http',
+				'type' => 'dv',
+				'settings' => [
+					'http2' => 'on',
+					'tls_1_3' => 'on',
+					'min_tls_version' => $tlsVersion,
 				],
-			] );
+			];
+
+			// Sending the same settings again makes Cloudflare check the domain again.
+			$response = $existing ?
+				$this->createRequest(
+					"/zones/{$this->zoneId}/custom_hostnames/{$existing['id']}", 'PATCH', [ 'ssl' => $ssl ]
+				) :
+				$this->createRequest( "/zones/{$this->zoneId}/custom_hostnames", 'POST', [
+					'hostname' => $customDomain,
+					'ssl' => $ssl,
+				] );
 
 			$hostnameId = $response['result']['id'] ?? null;
 			// No hostname ID means the request failed
