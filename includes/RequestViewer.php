@@ -22,7 +22,7 @@ class RequestViewer {
 		private readonly Config $config,
 		private readonly IContextSource $context,
 		private readonly PermissionManager $permissionManager,
-		private readonly RequestManager $requestManager
+		private readonly RequestManager $requestManager,
 	) {
 	}
 
