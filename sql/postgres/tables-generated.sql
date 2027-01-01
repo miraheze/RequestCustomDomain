@@ -7,6 +7,7 @@ CREATE TABLE customdomain_requests (
   request_actor BIGINT NOT NULL,
   request_timestamp TIMESTAMPTZ NOT NULL,
   request_customdomain VARCHAR(255) NOT NULL,
+  request_type TEXT DEFAULT 'domain' NOT NULL,
   request_target VARCHAR(64) NOT NULL,
   request_reason TEXT NOT NULL,
   request_status TEXT NOT NULL,
