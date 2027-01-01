@@ -29,7 +29,9 @@ return [
 			$services->getUserFactory(),
 			$services->getUserGroupManagerFactory(),
 			$services->has( 'ManageWikiModuleFactory' ) ?
-				$services->get( 'ManageWikiModuleFactory' ) : null
+				$services->get( 'ManageWikiModuleFactory' ) : null,
+			$services->has( 'CreateWikiRedirectManager' ) ?
+				$services->get( 'CreateWikiRedirectManager' ) : null
 		);
 	},
 ];
