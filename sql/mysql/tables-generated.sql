@@ -7,6 +7,7 @@ CREATE TABLE /*_*/customdomain_requests (
   request_actor BIGINT UNSIGNED NOT NULL,
   request_timestamp BINARY(14) NOT NULL,
   request_customdomain VARCHAR(255) NOT NULL,
+  request_type ENUM('domain', 'redirect') DEFAULT 'domain' NOT NULL,
   request_target VARCHAR(64) NOT NULL,
   request_reason BLOB NOT NULL,
   request_status ENUM(

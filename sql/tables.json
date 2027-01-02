@@ -28,6 +28,16 @@
 				"options": { "notnull": true }
 			},
 			{
+				"name": "request_type",
+				"comment": "",
+				"type": "mwenum",
+				"options": { "notnull": true, "default": "domain",
+					"PlatformOptions": {
+						"enum_values": [ "domain", "redirect" ]
+					}
+				}
+			},
+			{
 				"name": "request_target",
 				"comment": "",
 				"type": "string",
@@ -44,7 +54,7 @@
 				"comment": "",
 				"type": "mwenum",
 				"options": { "notnull": true,
-					"CustomSchemaOptions": {
+					"PlatformOptions": {
 						"enum_values": [ "complete", "declined", "inprogress", "pending" ]
 					}
 				}

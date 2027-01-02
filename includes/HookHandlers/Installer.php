@@ -20,6 +20,15 @@ class Installer implements LoadExtensionSchemaUpdatesHook {
 			true,
 		] );
 
+		$updater->addExtensionUpdateOnVirtualDomain( [
+			'virtual-requestcustomdomain',
+			'addField',
+			'customdomain_requests',
+			'request_type',
+			"$dir/$dbType/patch-customdomain_requests-add-request_type.sql",
+			true,
+		] );
+
 		$updater->addPostDatabaseUpdateMaintenance( MigrateLogParams::class );
 	}
 }

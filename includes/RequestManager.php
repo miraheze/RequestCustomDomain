@@ -14,11 +14,15 @@ use MediaWiki\User\ActorStoreFactory;
 use MediaWiki\User\User;
 use MediaWiki\User\UserFactory;
 use MediaWiki\User\UserGroupManagerFactory;
+use Miraheze\CreateWiki\Redirects\RedirectType;
+use Miraheze\CreateWiki\Services\RedirectManager;
 use Miraheze\ManageWiki\Helpers\Factories\ModuleFactory;
 use Miraheze\RequestCustomDomain\Jobs\RequestCustomDomainCFAddJob;
+use StatusValue;
 use stdClass;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\IDatabase;
+use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\Platform\ISQLPlatform;
 use Wikimedia\Rdbms\SelectQueryBuilder;
 
@@ -41,7 +45,8 @@ class RequestManager {
 		private readonly MessageLocalizer $messageLocalizer,
 		private readonly UserFactory $userFactory,
 		private readonly UserGroupManagerFactory $userGroupManagerFactory,
-		private readonly ?ModuleFactory $moduleFactory
+		private readonly ?ModuleFactory $moduleFactory,
+		private readonly ?RedirectManager $redirectManager,
 	) {
 	}
 
@@ -217,6 +222,14 @@ class RequestManager {
 		return $this->row->request_customdomain;
 	}
 
+	public function getHostname(): string {
+		return strtolower( (string)parse_url( $this->getCustomDomain(), PHP_URL_HOST ) );
+	}
+
+	public function getType(): RequestType {
+		return RequestType::from( $this->row->request_type );
+	}
+
 	/**
 	 * @return string
 	 */
@@ -248,7 +261,7 @@ class RequestManager {
 	/**
 	 * @param User $user
 	 */
-	public function logToManageWiki( User $user ) {
+	private function logToManageWiki( User $user ) {
 		$logEntry = new ManualLogEntry( 'managewiki', 'settings' );
 		$logEntry->setPerformer( $user );
 		$logEntry->setTarget( SpecialPage::getTitleValueFor( 'RequestCustomDomainQueue', (string)$this->ID ) );
@@ -327,34 +340,66 @@ class RequestManager {
 			->execute();
 	}
 
-	/**
-	 * @return bool
-	 */
-	public function updateServerName(): bool {
-		if ( $this->moduleFactory === null ) {
-			return false;
-		}
-
-		$newServerName = parse_url( $this->getCustomDomain(), PHP_URL_HOST );
-		if ( !$newServerName ) {
-			return false;
-		}
-
-		$mwCore = $this->moduleFactory->core( $this->getTarget() );
-		$mwCore->setServerName( "https://$newServerName" );
-		$mwCore->commit();
-		return true;
+	public function canRedirect(): bool {
+		return $this->redirectManager !== null;
 	}
 
 	/**
-	 * @return void
+	 * Does what was requested once the domain is ready to be used.
 	 */
-	public function queryCloudflare(): void {
+	public function apply( User $user ): StatusValue {
+		$hostname = $this->getHostname();
+		if ( $hostname === '' ) {
+			return StatusValue::newFatal( 'requestcustomdomain-customdomain-not-a-url' );
+		}
+
+		$reason = "[[Special:RequestCustomDomainQueue/{$this->ID}|Requested]]";
+		if ( $this->getType() === RequestType::Redirect ) {
+			return $this->redirectManager?->add(
+				source: $hostname,
+				domain: '',
+				target: $this->getTarget(),
+				type: RedirectType::Manual,
+				expiry: 'infinity',
+				performer: $user->getName(),
+				reason: $reason
+			) ?? StatusValue::newFatal( 'requestcustomdomain-redirects-unavailable' );
+		}
+
+		$owner = $this->redirectManager?->getWikiUsingDomain( $hostname );
+		if ( $owner !== null && $owner !== $this->getTarget() ) {
+			return StatusValue::newFatal( 'requestcustomdomain-domain-in-use', $owner );
+		}
+
+		if ( $this->moduleFactory === null ) {
+			return StatusValue::newGood();
+		}
+
+		if ( $this->redirectManager?->get( $hostname, IDBAccessObject::READ_LATEST ) ) {
+			// The wiki would win anyway but this should not come back if it stops using the domain.
+			$this->redirectManager->remove( $hostname, $user->getName(), $reason );
+		}
+
+		$mwCore = $this->moduleFactory->core( $this->getTarget() );
+		$mwCore->setServerName( "https://$hostname" );
+		$mwCore->commit();
+
+		$this->logToManageWiki( $user );
+		return StatusValue::newGood();
+	}
+
+	/**
+	 * @param bool $fromForm Whether this is from submitting the request and not from the queue.
+	 */
+	public function queryCloudflare( bool $fromForm ): void {
 		$jobQueueGroup = $this->jobQueueGroupFactory->makeJobQueueGroup();
 		$jobQueueGroup->push(
 			new JobSpecification(
 				RequestCustomDomainCFAddJob::JOB_NAME,
-				[ 'id' => $this->ID ]
+				[
+					'id' => $this->ID,
+					'fromForm' => $fromForm,
+				]
 			)
 		);
 	}

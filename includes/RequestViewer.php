@@ -11,7 +11,6 @@ use MediaWiki\Linker\Linker;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Message\Message;
 use MediaWiki\Permissions\PermissionManager;
-use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\User\User;
 use MediaWiki\WikiMap\WikiMap;
 use OOUI\HtmlSnippet;
@@ -23,7 +22,7 @@ class RequestViewer {
 		private readonly Config $config,
 		private readonly IContextSource $context,
 		private readonly PermissionManager $permissionManager,
-		private readonly RequestManager $requestManager
+		private readonly RequestManager $requestManager,
 	) {
 	}
 
@@ -53,6 +52,16 @@ class RequestViewer {
 				'readonly' => true,
 				'section' => 'details',
 				'default' => $this->requestManager->getCustomDomain(),
+			],
+			'type' => [
+				'label-message' => 'requestcustomdomain-label-request-type',
+				'type' => 'text',
+				'readonly' => true,
+				'section' => 'details',
+				// Messages used here: requestcustomdomain-type-domain, requestcustomdomain-type-redirect
+				'default' => $this->context->msg(
+					'requestcustomdomain-type-' . $this->requestManager->getType()->value
+				)->text(),
 			],
 			'target' => [
 				'label-message' => 'requestcustomdomain-label-target',
@@ -143,6 +152,7 @@ class RequestViewer {
 					'section' => 'editing',
 					'required' => true,
 					'default' => $this->requestManager->getCustomDomain(),
+					'validation-callback' => $this->isValidEditedDomain( ... ),
 					'disabled' => $this->requestManager->isLocked(),
 				],
 				'edit-target' => [
@@ -290,6 +300,18 @@ class RequestViewer {
 		return true;
 	}
 
+	private function isValidEditedDomain( ?string $customDomain, array $alldata ): Message|true {
+		// This is part of the same form as comments so do not block those on older requests.
+		if (
+			!isset( $alldata['submit-edit'] ) ||
+			$customDomain === $this->requestManager->getCustomDomain()
+		) {
+			return true;
+		}
+
+		return new DomainValidator( $this->config, $this->context )->validate( $customDomain );
+	}
+
 	/**
 	 * @param ?string $target
 	 * @return string|bool|Message
@@ -349,7 +371,7 @@ class RequestViewer {
 		$out = $form->getContext()->getOutput();
 
 		if ( isset( $formData['handle-cf'] ) ) {
-			$this->requestManager->queryCloudflare();
+			$this->requestManager->queryCloudflare( fromForm: false );
 
 			$out->addHTML(
 				Html::successBox(
@@ -380,8 +402,6 @@ class RequestViewer {
 
 			return;
 		}
-
-		$oldStatus = $this->requestManager->getStatus();
 
 		if ( isset( $formData['submit-edit'] ) ) {
 			$this->requestManager->startAtomic( __METHOD__ );
@@ -526,6 +546,18 @@ class RequestViewer {
 				return;
 			}
 
+			if ( $formData['handle-status'] === 'complete' ) {
+				$applyStatus = $this->requestManager->apply( $user );
+				if ( !$applyStatus->isOK() ) {
+					$this->requestManager->endAtomic( __METHOD__ );
+					foreach ( $applyStatus->getMessages() as $message ) {
+						$out->addHTML( Html::errorBox( $this->context->msg( $message )->escaped() ) );
+					}
+
+					return;
+				}
+			}
+
 			$this->requestManager->setStatus( $formData['handle-status'] );
 
 			$statusMessage = $this->context->msg( 'requestcustomdomain-label-' . $formData['handle-status'] )
@@ -535,13 +567,6 @@ class RequestViewer {
 			$comment = $this->context->msg( 'requestcustomdomain-status-updated', mb_strtolower( $statusMessage ) )
 				->inContentLanguage()
 				->escaped();
-
-			if ( $oldStatus !== 'complete' && $formData['handle-status'] === 'complete' ) {
-				$serverNameUpdated = $this->requestManager->updateServerName();
-				if ( $serverNameUpdated && ExtensionRegistry::getInstance()->isLoaded( 'ManageWiki' ) ) {
-					$this->requestManager->logToManageWiki( $this->context->getUser() );
-				}
-			}
 
 			if ( $formData['handle-comment'] ) {
 				$commentUser = User::newSystemUser( 'RequestCustomDomain Status Update' );
